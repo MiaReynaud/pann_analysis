@@ -2225,3 +2225,777 @@ cat(
   "\n"
 )
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+################################################################################
+#
+#       PAAN ABM - TEMPORAL EVOLUTION OF ECOLOGICAL AND ECONOMIC INDICATORS
+#
+#       Scenario: Mbissa
+#
+################################################################################
+
+
+# ============================================================
+# 0. INITIALISATION
+# ============================================================
+
+rm(list = ls())
+
+library(tidyverse)
+library(scales)
+library(patchwork)
+library(janitor)
+
+
+# ============================================================
+# 1. CHEMINS DES FICHIERS
+# ============================================================
+
+data_dir <- "D:/Cormas/Models/pann-ecological-model/output"
+
+fisher_file <- file.path(
+  data_dir,
+  "fisher_numberOfFishingDaysPerMbissa_6.csv"
+)
+
+model_file <- file.path(
+  data_dir,
+  "model_numberOfFishingDaysPerMbissa_6.csv"
+)
+
+output_dir <- file.path(
+  data_dir,
+  "Mbissa_temporal_analysis"
+)
+
+dir.create(
+  output_dir,
+  showWarnings = FALSE,
+  recursive = TRUE
+)
+
+
+# ============================================================
+# 2. CHARGEMENT DES DONNEES
+# ============================================================
+
+fisher_data <- read.csv(
+  fisher_file,
+  header = TRUE,
+  sep = ",",
+  dec = ".",
+  check.names = FALSE
+)
+
+model_data <- read.csv(
+  model_file,
+  header = TRUE,
+  sep = ",",
+  dec = ".",
+  check.names = FALSE
+)
+
+
+# Vérification des données
+
+glimpse(fisher_data)
+
+glimpse(model_data)
+
+head(fisher_data)
+
+head(model_data)
+
+
+# ============================================================
+# 3. VERIFICATION DES VARIABLES
+# ============================================================
+
+required_fisher <- c(
+  "step",
+  "id",
+  "place",
+  "earnings",
+  "basketsPerHour"
+)
+
+required_model <- c(
+  "step",
+  "totalAvailableFreshBiomass",
+  "sizeOfShellfishInFirstCohort"
+)
+
+missing_fisher <- setdiff(
+  required_fisher,
+  names(fisher_data)
+)
+
+missing_model <- setdiff(
+  required_model,
+  names(model_data)
+)
+
+if (length(missing_fisher) > 0) {
+  
+  stop(
+    paste(
+      "Variables absentes du fichier Fisher :",
+      paste(missing_fisher, collapse = ", ")
+    )
+  )
+}
+
+if (length(missing_model) > 0) {
+  
+  stop(
+    paste(
+      "Variables absentes du fichier Model :",
+      paste(missing_model, collapse = ", ")
+    )
+  )
+}
+
+
+# ============================================================
+# 4. PREPARATION DES DONNEES
+# ============================================================
+
+# Conversion des variables numériques
+
+fisher_data <- fisher_data %>%
+  mutate(
+    step = as.numeric(step),
+    earnings = as.numeric(earnings),
+    basketsPerHour = as.numeric(basketsPerHour),
+    id = as.character(id),
+    
+    place_clean = str_to_lower(
+      str_trim(as.character(place))
+    )
+  )
+
+model_data <- model_data %>%
+  mutate(
+    step = as.numeric(step),
+    totalAvailableFreshBiomass = as.numeric(
+      totalAvailableFreshBiomass
+    ),
+    sizeOfShellfishInFirstCohort = as.numeric(
+      sizeOfShellfishInFirstCohort
+    )
+  )
+
+
+# Vérification des lieux présents dans les données
+
+cat("\nLieux identifiés dans le fichier Fisher :\n")
+
+print(
+  sort(unique(fisher_data$place))
+)
+
+
+# ============================================================
+# 5. IDENTIFICATION DES ZONES DE PECHE
+# ============================================================
+
+# On identifie les mudflats à partir du nom des lieux.
+# Les valeurs correspondant au village sont exclues.
+
+fisher_data <- fisher_data %>%
+  mutate(
+    Is.fishing = str_detect(
+      place_clean,
+      regex(
+        "mudflat|sare|p[eê]che",
+        ignore_case = TRUE
+      )
+    )
+  )
+
+
+# Vérification
+
+cat("\nNombre de lignes correspondant à la pêche :\n")
+
+print(
+  sum(fisher_data$Is.fishing, na.rm = TRUE)
+)
+
+if (sum(fisher_data$Is.fishing, na.rm = TRUE) == 0) {
+  
+  stop(
+    paste(
+      "Aucune zone de pêche identifiée.",
+      "Vérifie les valeurs de la variable place."
+    )
+  )
+}
+
+
+# ============================================================
+# 6. INDICATEUR 1 : NOMBRE DE PECHEUSES
+# ============================================================
+
+# Nombre total de pêcheuses présentes dans la simulation
+# à chaque pas de temps.
+#
+# On compte les identifiants distincts, y compris les
+# pêcheuses présentes au village.
+
+fishers_annual <- fisher_data %>%
+  group_by(step) %>%
+  summarise(
+    
+    Number.of.fishers = n_distinct(id),
+    
+    Number.of.active.fishers = n_distinct(
+      id[Is.fishing]
+    ),
+    
+    .groups = "drop"
+  )
+
+
+# ============================================================
+# 7. INDICATEUR 2 : STOCK DE COQUILLAGES DISPONIBLE
+# ============================================================
+
+biomass_temporal <- model_data %>%
+  group_by(step) %>%
+  summarise(
+    
+    Available.biomass = if (
+      all(is.na(totalAvailableFreshBiomass))
+    ) {
+      NA_real_
+    } else {
+      mean(
+        totalAvailableFreshBiomass,
+        na.rm = TRUE
+      )
+    },
+    
+    .groups = "drop"
+  )
+
+
+# ============================================================
+# 8. INDICATEUR 3 : QUANTITE PECHEE EN BASSINES
+# ============================================================
+
+# Les pêcheuses travaillent 4 heures par jour.
+#
+# Nombre de bassines = basketsPerHour * 4
+#
+# On additionne les quantités de toutes les pêcheuses
+# présentes sur les zones de pêche.
+
+baskets_temporal <- fisher_data %>%
+  
+  filter(Is.fishing) %>%
+  
+  mutate(
+    Baskets.per.day = basketsPerHour * 4
+  ) %>%
+  
+  group_by(step) %>%
+  
+  summarise(
+    
+    Total.baskets = if (
+      all(is.na(Baskets.per.day))
+    ) {
+      NA_real_
+    } else {
+      sum(
+        Baskets.per.day,
+        na.rm = TRUE
+      )
+    },
+    
+    Number.of.fishers.fishing = n_distinct(id),
+    
+    .groups = "drop"
+  )
+
+
+# ============================================================
+# 9. INDICATEUR 4 : TAILLE MEDIANE DES COQUILLAGES
+# ============================================================
+
+# ATTENTION :
+# La variable disponible est sizeOfShellfishInFirstCohort.
+# Elle ne représente pas la distribution de taille de tous
+# les coquillages disponibles.
+#
+# On conserve donc sa valeur à chaque pas de temps.
+
+size_temporal <- model_data %>%
+  group_by(step) %>%
+  summarise(
+    
+    Median.shellfish.size = if (
+      all(is.na(sizeOfShellfishInFirstCohort))
+    ) {
+      NA_real_
+    } else {
+      median(
+        sizeOfShellfishInFirstCohort,
+        na.rm = TRUE
+      )
+    },
+    
+    .groups = "drop"
+  )
+
+
+# ============================================================
+# 10. INDICATEUR 5 : REVENU MEDIAN DES PECHEUSES
+# ============================================================
+
+# On utilise earnings, exprimé en FCFA.
+#
+# La médiane est calculée sur l'ensemble des pêcheuses
+# enregistrées à chaque pas de temps.
+
+earnings_temporal <- fisher_data %>%
+  group_by(step) %>%
+  summarise(
+    
+    Median.earnings = if (
+      all(is.na(earnings))
+    ) {
+      NA_real_
+    } else {
+      median(
+        earnings,
+        na.rm = TRUE
+      )
+    },
+    
+    .groups = "drop"
+  )
+
+
+# ============================================================
+# 11. FUSION DES INDICATEURS
+# ============================================================
+
+# On utilise les pas de temps du modèle comme référence.
+
+indicators_temporal <- model_data %>%
+  
+  distinct(step) %>%
+  
+  left_join(
+    fishers_annual,
+    by = "step"
+  ) %>%
+  
+  left_join(
+    biomass_temporal,
+    by = "step"
+  ) %>%
+  
+  left_join(
+    baskets_temporal,
+    by = "step"
+  ) %>%
+  
+  left_join(
+    size_temporal,
+    by = "step"
+  ) %>%
+  
+  left_join(
+    earnings_temporal,
+    by = "step"
+  ) %>%
+  
+  arrange(step)
+
+
+# Vérification des résultats
+
+print(
+  head(indicators_temporal, 20)
+)
+
+summary(indicators_temporal)
+
+
+
+# ============================================================
+# 12. PARAMETRES GRAPHIQUES
+# ============================================================
+
+# Palette graphique
+
+green <- "#238B45"
+blue <- "#2166AC"
+orange <- "#E69F00"
+purple <- "#762A83"
+red <- "#D73027"
+
+
+# Fonction de thème commun
+
+theme_analysis <- function() {
+  
+  theme_minimal(base_size = 13) +
+    
+    theme(
+      
+      plot.title = element_text(
+        face = "bold",
+        size = 15
+      ),
+      
+      plot.subtitle = element_text(
+        color = "grey40",
+        size = 10
+      ),
+      
+      axis.title = element_text(
+        face = "bold"
+      ),
+      
+      panel.grid.minor = element_blank(),
+      
+      panel.grid.major = element_line(
+        color = "grey90"
+      )
+      
+    )
+}
+
+
+# Axe temporel commun
+
+step_breaks <- pretty(
+  indicators_temporal$step,
+  n = 10
+)
+
+
+# ============================================================
+# FIGURE 1 : NOMBRE DE PECHEUSES
+# ============================================================
+
+p1 <- ggplot(
+  indicators_temporal,
+  aes(
+    x = step,
+    y = Number.of.fishers
+  )
+) +
+  
+  geom_line(
+    color = purple,
+    linewidth = 1.1
+  ) +
+  
+  geom_point(
+    color = purple,
+    size = 1.5
+  ) +
+  
+  scale_x_continuous(
+    breaks = step_breaks
+  ) +
+  
+  scale_y_continuous(
+    labels = label_number(
+      accuracy = 1,
+      big.mark = " "
+    )
+  ) +
+  
+  labs(
+    
+    title = "Evolution du nombre de pêcheuses",
+    
+    subtitle = "Nombre total de pêcheuses présentes dans la simulation",
+    
+    x = "Pas de temps",
+    
+    y = "Nombre de pêcheuses"
+    
+  ) +
+  
+  theme_analysis()
+
+
+p1
+
+
+# ============================================================
+# FIGURE 2 : STOCK DE COQUILLAGES DISPONIBLE
+# ============================================================
+
+p2 <- ggplot(
+  indicators_temporal,
+  aes(
+    x = step,
+    y = Available.biomass
+  )
+) +
+  
+  geom_line(
+    color = green,
+    linewidth = 1.1
+  ) +
+  
+  geom_point(
+    color = green,
+    size = 1.5
+  ) +
+  
+  scale_x_continuous(
+    breaks = step_breaks
+  ) +
+  
+  scale_y_continuous(
+    labels = label_number(
+      big.mark = " ",
+      accuracy = 1
+    )
+  ) +
+  
+  labs(
+    
+    title = "Evolution du stock de coquillages disponible",
+    
+    subtitle = "Biomasse fraîche totale disponible dans le milieu",
+    
+    x = "Pas de temps",
+    
+    y = "Biomasse disponible (unité du modèle)"
+    
+  ) +
+  
+  theme_analysis()
+
+
+p2
+
+
+# ============================================================
+# FIGURE 3 : QUANTITE PECHEE EN BASSINES
+# ============================================================
+
+p3 <- ggplot(
+  indicators_temporal,
+  aes(
+    x = step,
+    y = Total.baskets
+  )
+) +
+  
+  geom_line(
+    color = orange,
+    linewidth = 1.1
+  ) +
+  
+  geom_area(
+    fill = orange,
+    alpha = 0.18
+  ) +
+  
+  geom_point(
+    color = orange,
+    size = 1.5
+  ) +
+  
+  scale_x_continuous(
+    breaks = step_breaks
+  ) +
+  
+  scale_y_continuous(
+    labels = label_number(
+      big.mark = " ",
+      accuracy = 1
+    )
+  ) +
+  
+  labs(
+    
+    title = "Evolution des quantités pêchées",
+    
+    subtitle = "Nombre total de bassines pêchées par jour",
+    
+    x = "Pas de temps",
+    
+    y = "Nombre de bassines"
+    
+  ) +
+  
+  theme_analysis()
+
+
+p3
+
+
+# ============================================================
+# FIGURE 4 : TAILLE DES COQUILLAGES
+# ============================================================
+
+# à faire
+
+# ============================================================
+# FIGURE 5 : REVENU MEDIAN DES PECHEUSES
+# ============================================================
+
+p5 <- ggplot(
+  indicators_temporal,
+  aes(
+    x = step,
+    y = Median.earnings
+  )
+) +
+  
+  geom_line(
+    color = red,
+    linewidth = 1.1
+  ) +
+  
+  geom_area(
+    fill = red,
+    alpha = 0.15
+  ) +
+  
+  geom_point(
+    color = red,
+    size = 1.5
+  ) +
+  
+  scale_x_continuous(
+    breaks = step_breaks
+  ) +
+  
+  scale_y_continuous(
+    labels = label_number(
+      big.mark = " ",
+      accuracy = 1,
+      suffix = " FCFA"
+    )
+  ) +
+  
+  labs(
+    
+    title = "Evolution du revenu médian des pêcheuses",
+    
+    subtitle = "Médiane des revenus individuels à chaque pas de temps",
+    
+    x = "Pas de temps",
+    
+    y = "Revenu médian (FCFA)"
+    
+  ) +
+  
+  theme_analysis()
+
+
+p5
+
+
+# ============================================================
+# 13. TABLEAU DE BORD GLOBAL
+# ============================================================
+
+dashboard <-
+  
+  (p1 | p2) /
+  
+  (p3 | p4) /
+  
+  p5 +
+  
+  plot_annotation(
+    
+    title = "Evolution écologique et socio-économique du système",
+    
+    subtitle = "Scenario Mbissa - Analyse sur toute la durée de simulation",
+    
+    theme = theme(
+      
+      plot.title = element_text(
+        size = 19,
+        face = "bold",
+        hjust = 0.5
+      ),
+      
+      plot.subtitle = element_text(
+        size = 12,
+        hjust = 0.5
+      )
+      
+    )
+    
+  )
+
+
+# Affichage
+
+dashboard
